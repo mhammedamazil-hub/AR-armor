@@ -1,0 +1,17 @@
+# Python
+.venv/
+__pycache__/
+*.pyc
+
+# Cloned source assets (large, fetched from GitHub)
+_things/
+
+# Node / Next.js
+website/node_modules/
+website/.next/
+website/out/
+website/tsconfig.tsbuildinfo
+
+# misc
+.DS_Store
+*.log
