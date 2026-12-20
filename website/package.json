@@ -1,0 +1,26 @@
+{
+  "name": "iron-man-ar",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Real-time body-tracked Iron Man armour AR experience (Babylon.js + MediaPipe)",
+  "scripts": {
+    "dev": "next dev -H 0.0.0.0 -p 3000",
+    "build": "next build",
+    "start": "node scripts/serve.mjs",
+    "export": "next build"
+  },
+  "dependencies": {
+    "@babylonjs/core": "^9.40.0",
+    "@babylonjs/loaders": "^9.40.0",
+    "@mediapipe/tasks-vision": "^1.5.0",
+    "next": "16.5.3",
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "typescript": "^5.7.0"
+  }
+}
