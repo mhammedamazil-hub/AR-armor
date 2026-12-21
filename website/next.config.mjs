@@ -6,6 +6,9 @@ const nextConfig = {
   // sub-path); local builds leave it unset so the app is served at "/".
   output: "export",
   basePath: process.env.NEXT_PUBLIC_BASE_PATH || "",
+  // GH Pages: emit /cpp as cpp/index.html (a stray cpp.html next to a cpp/
+  // directory makes Pages 404 the route)
+  trailingSlash: true,
   // Large static assets (armour.glb) are served from /public as-is.
 };
 

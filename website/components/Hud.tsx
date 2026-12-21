@@ -103,6 +103,21 @@ export const Hud = forwardRef<HTMLDivElement, HudProps>(function Hud(
             Initialize AR
           </button>
         )}
+        {phase === "idle" && (
+          <a
+            href="cpp/"
+            style={{
+              fontSize: 12,
+              letterSpacing: "0.2em",
+              color: "#4ff3ff",
+              textDecoration: "none",
+              marginTop: 4,
+              opacity: 0.85,
+            }}
+          >
+            NATIVE C++ TRACKER →
+          </a>
+        )}
         {phase === "error" && <div className="err">{errMsg}</div>}
         {phase === "error" && (
           <button className="start-btn" onClick={onStart}>
