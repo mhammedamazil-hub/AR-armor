@@ -1,6 +1,7 @@
 "use client";
 
-// Cinematic dark HUD overlay: state banner, telemetry, hints, start screen.
+// Cinematic dark HUD overlay: state banner, telemetry, hints, start screen,
+// and the quick-action settings panel (call suit / test repulsor / size).
 
 import { forwardRef } from "react";
 import type { SuitState } from "../tracking/types";
@@ -20,6 +21,20 @@ export interface HudProps {
   /** parent writes charge % here directly (avoids 60fps React renders) */
   chargeFillRef: React.RefObject<HTMLDivElement | null>;
   chargeVisible: boolean;
+  // --- quick-action settings ---
+  settingsOpen: boolean;
+  onToggleSettings: () => void;
+  /** one tap: summon the suit (or dismiss it when armoured) */
+  onCallSuit: () => void;
+  /** one tap: fire a test repulsor shot */
+  onTestRepulsor: () => void;
+  /** armour scale vs tracked body (1.5 = 150%) */
+  armorScale: number;
+  onArmorScale: (v: number) => void;
+  /** draw the dark undersuit over the real body */
+  hideBody: boolean;
+  onHideBody: () => void;
+  maskAvailable: boolean;
 }
 
 const SUIT_LABEL: Record<SuitState, string> = {
@@ -44,6 +59,15 @@ export const Hud = forwardRef<HTMLDivElement, HudProps>(function Hud(
     onStart,
     chargeFillRef,
     chargeVisible,
+    settingsOpen,
+    onToggleSettings,
+    onCallSuit,
+    onTestRepulsor,
+    armorScale,
+    onArmorScale,
+    hideBody,
+    onHideBody,
+    maskAvailable,
   },
   _ref,
 ) {
@@ -67,8 +91,8 @@ export const Hud = forwardRef<HTMLDivElement, HudProps>(function Hud(
           REAL-TIME AR ARMOUR · FRONT CAMERA · MEDIAPIPE POSE + HANDS ·
           BABYLON.JS GLTF
           <br />
-          HOLD A FIST TO ASSEMBLE · RELEASE · EXTEND OPEN PALM 5s TO FIRE
-          REPULSOR
+          HOLD A FIST TO ASSEMBLE · OR TAP CALL SUIT · EXTEND OPEN PALM 5s TO
+          FIRE REPULSOR
         </p>
         {phase === "starting" && (
           <div className="loader" role="status" aria-label="loading" />
@@ -97,6 +121,12 @@ export const Hud = forwardRef<HTMLDivElement, HudProps>(function Hud(
         : suit === "DETACHING"
           ? "state-banner detaching"
           : "state-banner";
+  const busy = suit === "ASSEMBLING" || suit === "DETACHING";
+  const suitBtnLabel = busy
+    ? "SUIT IN MOTION…"
+    : suit === "UNARMOURED"
+      ? "▶ CALL SUIT"
+      : "✕ DISMISS SUIT";
 
   return (
     <div className="hud">
@@ -143,7 +173,58 @@ export const Hud = forwardRef<HTMLDivElement, HudProps>(function Hud(
         <div className="hint-bar">{hint}</div>
       </div>
 
+      {settingsOpen && (
+        <div className="settings-panel interactive" role="dialog" aria-label="settings">
+          <div className="settings-title">QUICK ACTIONS</div>
+          <button
+            className="ctl primary"
+            onClick={onCallSuit}
+            disabled={busy}
+          >
+            {suitBtnLabel}
+          </button>
+          <button className="ctl" onClick={onTestRepulsor}>
+            ◉ TEST REPULSOR
+          </button>
+
+          <div className="settings-title" style={{ marginTop: 10 }}>
+            ARMOUR
+          </div>
+          <label className="ctl-row">
+            <span>
+              SIZE <strong>{Math.round(armorScale * 100)}%</strong>
+            </span>
+            <input
+              type="range"
+              min={100}
+              max={200}
+              step={5}
+              value={Math.round(armorScale * 100)}
+              onChange={(e) => onArmorScale(Number(e.target.value) / 100)}
+            />
+          </label>
+          <button
+            className={`ctl ${hideBody ? "on" : ""}`}
+            onClick={onHideBody}
+          >
+            {hideBody ? "■ HIDE BODY: ON" : "□ HIDE BODY: OFF"}
+          </button>
+          <div className="settings-note">
+            {maskAvailable
+              ? "undersuit mask darkens your body under the armour"
+              : "body mask unavailable — segmenter failed to load"}
+          </div>
+
+          <button className="ctl" onClick={onToggleSettings}>
+            CLOSE
+          </button>
+        </div>
+      )}
+
       <div className="hud-controls">
+        <button onClick={onToggleSettings} className="interactive">
+          {settingsOpen ? "Close" : "⚙ Settings"}
+        </button>
         <button onClick={onToggleDebug} className="interactive">
           {debug ? "Hide Debug" : "Debug"}
         </button>

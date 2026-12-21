@@ -97,6 +97,8 @@ export type SuitState =
 export interface GestureStatus {
   fistHold: number; // 0..1 progress toward trigger
   fistArmed: boolean;
+  /** smoothed fist confidence 0..1 (drives HUD readout + hysteresis) */
+  fistScore: number;
   repulsorCharge: number; // 0..1
   repulsorState: ArmState;
   hint: string;

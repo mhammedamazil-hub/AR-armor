@@ -74,9 +74,20 @@ export default function Page() {
   const [tracking, setTracking] = useState(false);
   const [debug, setDebug] = useState(false);
   const [chargeVisible, setChargeVisible] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [armorScale, setArmorScale] = useState(1.5);
+  const [hideBody, setHideBody] = useState(true);
+  const [maskAvailable, setMaskAvailable] = useState(false);
 
   const debugOn = useRef(false);
   debugOn.current = debug;
+  // loop-facing mirrors of the settings (the rAF closure must not go stale)
+  const armorScaleRef = useRef(1.5);
+  const hideBodyRef = useRef(true);
+  const controlsRef = useRef<{
+    callSuit: () => void;
+    testFire: () => void;
+  } | null>(null);
 
   const start = useCallback(async () => {
     if (phase === "starting") return;
@@ -106,6 +117,7 @@ export default function Page() {
       } catch (e) {
         console.warn("[ar] segmenter unavailable, undersuit disabled", e);
       }
+      setMaskAvailable(!!segmenter);
 
       setLoadLine("building scene + armour…");
       const glCanvas = glRef.current!;
@@ -199,7 +211,21 @@ export default function Page() {
         lastT = t;
         if (video.readyState < 2 || !video.videoWidth) return;
 
-        const dbg = debugRef.current; // may mount later (debug toggle)
+        // one-tap controls exposed to the HUD (created once, closures stay live)
+      controlsRef.current = {
+        callSuit: () => {
+          if (animator.state === "UNARMOURED") animator.requestToggle("assemble");
+          else if (animator.state === "ARMOURED") animator.requestToggle("detach");
+        },
+        testFire: () => {
+          const palm: Vec3 =
+            sk?.joints?.palm_r ?? sk?.joints?.palm_l ?? [0.18, -0.15, 1.1];
+          effects.fire(palm);
+          triggerFlash(palm, cam);
+        },
+      };
+
+      const dbg = debugRef.current; // may mount later (debug toggle)
 
         // --- canvas sizing (device-pixel aware) ---
         const dpr = Math.min(2, window.devicePixelRatio || 1);
@@ -311,7 +337,19 @@ export default function Page() {
         rig.setVisible(visible && !!sk);
         if (sk && visible) {
           const recoil = effects.update(dt);
-          rig.update(sk, snap.flights, t, recoil);
+          // pivot = midpoint(hips, shoulders): the 1.5x suit grows around the
+          // torso so it fully covers the real body (seams stay intact)
+          const hm = sk.joints.hip_mid;
+          const sm = sk.joints.shoulder_mid;
+          const gCenter: Vec3 = [
+            (hm[0] + sm[0]) / 2,
+            (hm[1] + sm[1]) / 2,
+            (hm[2] + sm[2]) / 2,
+          ];
+          rig.update(sk, snap.flights, t, recoil, {
+            globalScale: armorScaleRef.current,
+            center: gCenter,
+          });
         } else {
           effects.update(dt);
         }
@@ -327,7 +365,8 @@ export default function Page() {
         }
 
         // --- body mask (undersuit) while armoured ---
-        const wantMask = snap.state === "ARMOURED" && !!segmenter;
+        const wantMask =
+          snap.state === "ARMOURED" && !!segmenter && hideBodyRef.current;
         maskCanvas.classList.toggle("visible", wantMask);
         if (wantMask && segmenter) {
           try {
@@ -356,7 +395,7 @@ export default function Page() {
 
         // --- debug overlay ---
         if (debugOn.current && dbg) {
-          drawDebug(dbg, sk, handsObs, cam, gestures.chargePalm);
+          drawDebug(dbg, sk, handsObs, cam, gestures.chargePalm, analyses);
         } else if (dbg) {
           const c = dbg.getContext("2d");
           c?.clearRect(0, 0, dbg.width, dbg.height);
@@ -378,7 +417,7 @@ export default function Page() {
 
         fpsEma.step(1 / dt);
         hudTimer += dt;
-        if (hudTimer > 0.25) {
+        if (hudTimer > 0.15) {
           hudTimer = 0;
           const f = fpsEma.value;
           setFps((prev) => (Math.abs(prev - f) > 0.5 ? f : prev));
@@ -400,11 +439,11 @@ export default function Page() {
                 ? "FIRE!"
                 : status.repulsorState === "cooldown"
                   ? "COOLDOWN"
-                  : status.fistArmed
-                    ? "FIST ARMED"
+                  : status.fistScore >= 0.15
+                    ? `FIST ${Math.round(status.fistScore * 100)}%`
                     : animator.state === "ARMOURED"
                       ? "OPEN PALM / FIST"
-                      : "FIST TO ASSEMBLE";
+                      : "FIST / CALL SUIT";
           setGesture((g) => (g === gLabel ? g : gLabel));
         }
 
@@ -459,6 +498,19 @@ export default function Page() {
   }, []);
 
   const toggleDebug = () => setDebug((d) => !d);
+  const callSuit = () => controlsRef.current?.callSuit();
+  const testRepulsor = () => controlsRef.current?.testFire();
+  const changeArmorScale = (v: number) => {
+    armorScaleRef.current = v;
+    setArmorScale(v);
+  };
+  const toggleHideBody = () => {
+    setHideBody((h) => {
+      const n = !h;
+      hideBodyRef.current = n;
+      return n;
+    });
+  };
 
   return (
     <main className="ar-root">
@@ -490,6 +542,15 @@ export default function Page() {
         onStart={start}
         chargeFillRef={chargeFillRef}
         chargeVisible={chargeVisible}
+        settingsOpen={settingsOpen}
+        onToggleSettings={() => setSettingsOpen((o) => !o)}
+        onCallSuit={callSuit}
+        onTestRepulsor={testRepulsor}
+        armorScale={armorScale}
+        onArmorScale={changeArmorScale}
+        hideBody={hideBody}
+        onHideBody={toggleHideBody}
+        maskAvailable={maskAvailable}
       />
     </main>
   );
@@ -557,6 +618,7 @@ function drawDebug(
   hands: HandObs[],
   cam: CameraParams,
   chargePalm: Vec3 | null,
+  analyses: HandAnalysis[],
 ) {
   const ctx = canvas.getContext("2d");
   if (!ctx) return;
@@ -618,17 +680,64 @@ function drawDebug(
     }
   }
 
-  // hand landmarks
-  ctx.fillStyle = "rgba(255,77,77,0.95)";
-  ctx.strokeStyle = "rgba(255,77,77,0.5)";
-  for (const h of hands) {
-    for (const lm of h.landmarks) {
-      const [xn, yn] = coverToCanvas(lm.x, lm.y, cam);
-      ctx.beginPath();
-      ctx.arc(xn * W, yn * H, Math.max(2, W / 340), 0, Math.PI * 2);
-      ctx.fill();
+  // hands: connected skeleton, fingers coloured by curl
+  // green = open, red = closed (fist), amber = in between
+  const CHAINS: number[][] = [
+    [1, 2, 3, 4], // thumb
+    [5, 6, 7, 8], // index
+    [9, 10, 11, 12], // middle
+    [13, 14, 15, 16], // ring
+    [17, 18, 19, 20], // pinky
+  ];
+  hands.forEach((h, hi) => {
+    const a = analyses[hi];
+    const curls = a
+      ? [a.thumbCurl, a.curls[0], a.curls[1], a.curls[2], a.curls[3]]
+      : [0.5, 0.5, 0.5, 0.5, 0.5];
+    const toXY = (i: number): [number, number] => {
+      const [xn, yn] = coverToCanvas(h.landmarks[i].x, h.landmarks[i].y, cam);
+      return [xn * W, yn * H];
+    };
+    const curlColor = (c: number) =>
+      c > 0.55 ? "#ff4d4d" : c < 0.4 ? "#4dff88" : "#ffb347";
+    ctx.lineWidth = Math.max(3, W / 320);
+    // palm back-bone (neutral)
+    ctx.strokeStyle = "rgba(191,239,255,0.8)";
+    ctx.beginPath();
+    for (const [a2, b2] of [
+      [0, 5],
+      [5, 9],
+      [9, 13],
+      [13, 17],
+    ]) {
+      const p1 = toXY(a2);
+      const p2 = toXY(b2);
+      ctx.moveTo(p1[0], p1[1]);
+      ctx.lineTo(p2[0], p2[1]);
     }
-  }
+    ctx.stroke();
+    // fingers, coloured by curl state
+    CHAINS.forEach((chain, ci) => {
+      ctx.strokeStyle = curlColor(curls[ci]);
+      ctx.beginPath();
+      let prev = toXY(0);
+      for (const idx of chain) {
+        const p = toXY(idx);
+        ctx.moveTo(prev[0], prev[1]);
+        ctx.lineTo(p[0], p[1]);
+        prev = p;
+      }
+      ctx.stroke();
+      // joints
+      ctx.fillStyle = curlColor(curls[ci]);
+      for (const idx of chain) {
+        const p = toXY(idx);
+        ctx.beginPath();
+        ctx.arc(p[0], p[1], Math.max(2.5, W / 340), 0, Math.PI * 2);
+        ctx.fill();
+      }
+    });
+  });
 
   // charge palm ring
   if (chargePalm) {

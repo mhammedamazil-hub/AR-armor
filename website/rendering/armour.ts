@@ -131,19 +131,29 @@ export class ArmourRig {
    * @param flights current flight animations (empty map = all attached)
    * @param t seconds
    * @param recoil extra camera-space nudge applied to hands/forearms
+   * @param opts.globalScale uniform scale of the whole assembled suit about
+   *        opts.center (default 1) — used to make the armour cover the real
+   *        body (e.g. 1.5 => suit renders 1.5x the tracked body)
+   * @param opts.center pivot for the global scale (defaults to body centre)
    */
   update(
     sk: SkeletonOut,
     flights: Map<string, PieceAnim>,
     t: number,
     recoil: Vec3 = [0, 0, 0],
+    opts: { globalScale?: number; center?: Vec3 } = {},
   ) {
     if (!this.ready) return;
     const s = sk.scale;
+    const g = opts.globalScale && opts.globalScale > 0 ? opts.globalScale : 1;
+    const C: Vec3 = opts.center ?? sk.center;
     const hasRecoil = recoil[0] || recoil[1] || recoil[2];
     const recoilM = hasRecoil
       ? Matrix.Translation(recoil[0], recoil[1], recoil[2])
       : null;
+    const toC = Matrix.Translation(-C[0], -C[1], -C[2]);
+    const backC = Matrix.Translation(C[0], C[1], C[2]);
+    const gScale = Matrix.Scaling(g, g, g);
 
     for (const [id, entry] of this.pieces) {
       const rt = sk.bones[entry.meta.bone];
@@ -181,6 +191,11 @@ export class ArmourRig {
       }
 
       let world = local ? local.multiply(attach) : attach;
+      if (g !== 1) {
+        // uniform scale of the whole suit about the body centre keeps every
+        // piece-to-piece seam intact while growing the silhouette (1.5x cover)
+        world = world.multiply(toC).multiply(gScale).multiply(backC);
+      }
       if (recoilM && (id.startsWith("hand_") || id.startsWith("forearm_") || id.startsWith("elbow_"))) {
         world = world.multiply(recoilM); // nudge last, in camera space
       }

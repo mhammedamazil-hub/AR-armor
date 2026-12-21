@@ -1,15 +1,24 @@
 // Gesture recognition: fist-hold toggle, open-palm repulsor charge.
 // Pure logic — driven each frame by hand landmarks + skeleton joints.
+//
+// Fist detection uses THREE cues per finger and fuses them, because MediaPipe
+// hand z is noisy and a single cue misreads front-on fists:
+//   1. 2D tip→wrist vs mcp→wrist length ratio (front-view curl)
+//   2. 3D PIP joint angle (side-view curl)
+//   3. thumb-across-palm distance
+// Scores are smoothed (EMA) and applied with enter/exit hysteresis.
 
 import type { GestureStatus, Landmark, SuitState, Vec3 } from "../tracking/types";
+import { Ema } from "../tracking/smoothing";
 
 export interface HandAnalysis {
   present: boolean;
+  /** raw fused fist confidence 0..1 this frame */
   fistScore: number;
   openScore: number;
-  /** [index, middle, ring, pinky] extension 0..1 */
-  fingers: [number, number, number, number];
-  thumb: number;
+  /** per-finger curl: 0 = straight, 1 = fully curled [index, middle, ring, pinky] */
+  curls: [number, number, number, number];
+  thumbCurl: number;
 }
 
 const FINGERS: { tip: number; pip: number; mcp: number }[] = [
@@ -19,56 +28,81 @@ const FINGERS: { tip: number; pip: number; mcp: number }[] = [
   { tip: 20, pip: 18, mcp: 17 }, // pinky
 ];
 
-function v3(l: Landmark): Vec3 {
-  return [l.x, l.y, l.z];
+function d2(a: Landmark, b: Landmark): number {
+  return Math.hypot(a.x - b.x, a.y - b.y);
 }
-function sub(a: Vec3, b: Vec3): Vec3 {
-  return [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+function d3(a: Landmark, b: Landmark): number {
+  return Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z);
 }
-function dot(a: Vec3, b: Vec3): number {
-  return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
-}
-function len(a: Vec3): number {
-  return Math.hypot(a[0], a[1], a[2]);
+function clamp01(v: number): number {
+  return v < 0 ? 0 : v > 1 ? 1 : v;
 }
 
-/** Extension score of one finger: 1 = straight, 0 = fully curled. */
-function fingerExtension(
+/** Curl of one finger: 0 = straight, 1 = curled (fused 2D + 3D cues). */
+function fingerCurl(
   lm: Landmark[],
   f: { tip: number; pip: number; mcp: number },
 ): number {
-  const tip = sub(v3(lm[f.tip]), v3(lm[f.pip]));
-  const mcp = sub(v3(lm[f.mcp]), v3(lm[f.pip]));
-  const t = len(tip);
-  const m = len(mcp);
-  if (t < 1e-6 || m < 1e-6) return 0;
-  const cosA = dot(tip, mcp) / (t * m);
-  // 180 deg (straight) -> cos -1 -> score 1 ; 0 deg (folded) -> cos 1 -> score 0
-  return Math.min(1, Math.max(0, (1 - cosA) / 2));
+  const wrist = lm[0];
+  const tip = lm[f.tip];
+  const pip = lm[f.pip];
+  const mcp = lm[f.mcp];
+
+  // cue 1: front-view length ratio — straight finger reaches well past the mcp
+  const r = d2(tip, wrist) / Math.max(1e-6, d2(mcp, wrist));
+  const curl2d = clamp01((1.55 - r) / 0.85);
+
+  // cue 2: PIP interior angle — folded finger folds the joint shut
+  const a = { x: tip.x - pip.x, y: tip.y - pip.y, z: tip.z - pip.z };
+  const b = { x: mcp.x - pip.x, y: mcp.y - pip.y, z: mcp.z - pip.z };
+  const la = Math.hypot(a.x, a.y, a.z);
+  const lb = Math.hypot(b.x, b.y, b.z);
+  let curlAng = 0.5;
+  if (la > 1e-6 && lb > 1e-6) {
+    const cosA = (a.x * b.x + a.y * b.y + a.z * b.z) / (la * lb);
+    curlAng = clamp01((1 + cosA) / 2); // cos 1 (folded) -> 1, cos -1 (straight) -> 0
+  }
+
+  return 0.55 * curl2d + 0.45 * curlAng;
 }
 
 export function analyzeHand(lm: Landmark[] | undefined): HandAnalysis {
   if (!lm || lm.length < 21) {
-    return { present: false, fistScore: 0, openScore: 0, fingers: [0, 0, 0, 0], thumb: 0 };
+    return {
+      present: false,
+      fistScore: 0,
+      openScore: 0,
+      curls: [0, 0, 0, 0],
+      thumbCurl: 0,
+    };
   }
-  const fingers = FINGERS.map((f) => fingerExtension(lm, f)) as [
+  const curls = FINGERS.map((f) => fingerCurl(lm, f)) as [
     number, number, number, number,
   ];
-  const thumb = fingerExtension(lm, { tip: 4, pip: 3, mcp: 2 });
-  const meanF = (fingers[0] + fingers[1] + fingers[2] + fingers[3]) / 4;
-  const fistScore = Math.max(0, 1 - meanF) * (0.8 + 0.2 * (1 - thumb));
-  const openScore = 0.78 * meanF + 0.22 * thumb;
-  return { present: true, fistScore, openScore, fingers, thumb };
+  const meanC = (curls[0] + curls[1] + curls[2] + curls[3]) / 4;
+
+  // thumb: wrapped across the palm -> tip close to the index mcp
+  const handScale = Math.max(1e-6, d2(lm[0], lm[9]));
+  const thumbRatio = d2(lm[4], lm[5]) / handScale;
+  const thumbCurl = clamp01((1.15 - thumbRatio) / 0.7);
+
+  const fistScore = clamp01(0.85 * meanC + 0.15 * thumbCurl);
+  const openScore = clamp01(0.78 * (1 - meanC) + 0.22 * (1 - thumbCurl));
+  return { present: true, fistScore, openScore, curls, thumbCurl };
 }
 
 /** Elbow interior angle in degrees (180 = straight). */
 export function elbowAngleDeg(sh: Vec3, el: Vec3, wr: Vec3): number {
+  const sub = (p: Vec3, q: Vec3): Vec3 => [p[0] - q[0], p[1] - q[1], p[2] - q[2]];
   const a = sub(sh, el);
   const b = sub(wr, el);
-  const la = len(a);
-  const lb = len(b);
+  const la = Math.hypot(a[0], a[1], a[2]);
+  const lb = Math.hypot(b[0], b[1], b[2]);
   if (la < 1e-6 || lb < 1e-6) return 180;
-  const c = Math.min(1, Math.max(-1, dot(a, b) / (la * lb)));
+  const c = Math.min(
+    1,
+    Math.max(-1, (a[0] * b[0] + a[1] * b[1] + a[2] * b[2]) / (la * lb)),
+  );
   return (Math.acos(c) * 180) / Math.PI;
 }
 
@@ -77,6 +111,8 @@ export interface GestureEvents {
   fire?: { palm: Vec3 };
 }
 
+const FIST_ENTER = 0.6; // smoothed score needed to START holding
+const FIST_EXIT = 0.4; // below this the hold resets (hysteresis band between)
 const FIST_HOLD_S = 0.55;
 const TOGGLE_COOLDOWN_S = 2.4;
 const CHARGE_SECONDS = 5.0;
@@ -85,18 +121,22 @@ const MIN_ELBOW_DEG = 152;
 
 export class GestureEngine {
   private fistHold = 0;
+  private fistEma = new Ema(0.45);
+  private fistSmoothed = 0;
   private cooldown = 0;
   private armHold = 0; // entry delay for repulsor
   private charge = 0;
   private state: GestureStatus["repulsorState"] = "idle";
   private fireTimer = 0;
-  private hint = "RAISE ONE HAND AND CLOSE FIST TO ASSEMBLE";
+  private hint = "CLOSE YOUR FIST AND HOLD — OR TAP CALL SUIT";
 
   /** palm position while charging (camera space) */
   chargePalm: Vec3 | null = null;
 
   reset() {
     this.fistHold = 0;
+    this.fistEma.reset();
+    this.fistSmoothed = 0;
     this.charge = 0;
     this.state = "idle";
     this.armHold = 0;
@@ -120,17 +160,21 @@ export class GestureEngine {
     if (this.cooldown > 0) this.cooldown -= dt;
     if (this.fireTimer > 0) this.fireTimer -= dt;
 
-    // ---- fist toggle ----
-    let bestFist = 0;
-    for (const h of hands) bestFist = Math.max(bestFist, h.fistScore);
+    // ---- fist detection (EMA + hysteresis) ----
+    let bestRaw = 0;
+    for (const h of hands) bestRaw = Math.max(bestRaw, h.fistScore);
+    this.fistSmoothed = this.fistEma.step(bestRaw);
+    const fs = this.fistSmoothed;
     const canToggle =
       (suit === "UNARMOURED" || suit === "ARMOURED") && this.cooldown <= 0;
 
-    if (bestFist > 0.72 && canToggle) {
+    if (fs >= FIST_ENTER && canToggle) {
       this.fistHold += dt;
-    } else {
-      this.fistHold = Math.max(0, this.fistHold - dt * 2.5);
+    } else if (fs < FIST_EXIT) {
+      this.fistHold = Math.max(0, this.fistHold - dt * 3);
     }
+    // inside the hysteresis band: hold steady (neither grows nor resets)
+
     if (this.fistHold >= FIST_HOLD_S) {
       events.toggle = suit === "UNARMOURED" ? "assemble" : "detach";
       this.fistHold = 0;
@@ -155,17 +199,13 @@ export class GestureEngine {
       case "blocked": {
         if (!armoured) {
           this.state = "blocked";
-          this.hint =
-            bestFist > 0.4
-              ? "HOLD THE FIST…"
-              : suit === "ASSEMBLING"
-                ? "ASSEMBLING — STAND BY"
-                : suit === "DETACHING"
-                  ? "DETACHING…"
-                  : "RAISE ONE HAND AND CLOSE FIST TO ASSEMBLE";
-          if (suit === "UNARMOURED" && extended && openEnough) {
+          if (suit === "ASSEMBLING") this.hint = "ASSEMBLING — STAND BY";
+          else if (suit === "DETACHING") this.hint = "DETACHING…";
+          else if (fs >= 0.3)
+            this.hint = `FIST ${Math.round(fs * 100)}% — KEEP HOLDING…`;
+          else if (extended && openEnough)
             this.hint = "ASSEMBLE ARMOUR FIRST — THEN CHARGE REPULSOR";
-          }
+          else this.hint = "CLOSE FIST + HOLD, OR TAP CALL SUIT";
         } else if (extended && openEnough) {
           this.armHold += dt;
           this.hint = "HOLD OPEN PALM STEADY…";
@@ -175,10 +215,8 @@ export class GestureEngine {
           }
         } else {
           this.armHold = 0;
-          this.hint =
-            bestFist > 0.5
-              ? "HOLD THE FIST…"
-              : "EXTEND ARM + OPEN PALM TO CHARGE REPULSOR";
+          if (fs >= 0.3) this.hint = `FIST ${Math.round(fs * 100)}% — KEEP HOLDING…`;
+          else this.hint = "EXTEND ARM + OPEN PALM TO CHARGE REPULSOR";
         }
         break;
       }
@@ -196,7 +234,6 @@ export class GestureEngine {
             this.chargePalm = armInfo.palm;
           }
         } else {
-          // cancelled
           this.charge = 0;
           this.state = "idle";
           this.armHold = 0;
@@ -222,19 +259,10 @@ export class GestureEngine {
       }
     }
 
-    // generic hints when nothing else is happening
-    if (
-      this.state === "idle" &&
-      this.hint.startsWith("EXTEND ARM") === false &&
-      suit === "ARMOURED" &&
-      bestFist <= 0.5
-    ) {
-      // keep current
-    }
-
     const status: GestureStatus = {
       fistHold: Math.min(1, this.fistHold / FIST_HOLD_S),
-      fistArmed: this.fistHold > 0.05,
+      fistArmed: fs >= FIST_ENTER,
+      fistScore: fs,
       repulsorCharge: this.charge,
       repulsorState: this.state,
       hint: this.hint,
