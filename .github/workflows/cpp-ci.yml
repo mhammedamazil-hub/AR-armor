@@ -1,0 +1,39 @@
+# Builds and tests the fully-C++ real-time vision tracker (cpp/).
+# Runs on every PR and on pushes to main: installs OpenCV from apt,
+# compiles with CMake, runs the core state-machine tests plus the
+# synthetic end-to-end selftest (no camera / no display needed).
+
+name: C++ vision CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build-test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Install toolchain + OpenCV
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            cmake g++ libopencv-dev
+
+      - name: Configure
+        run: cmake -S cpp -B build -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build
+        run: cmake --build build -j"$(nproc)"
+
+      - name: Core state-machine tests
+        run: ctest --test-dir build -R core --output-on-failure
+
+      - name: Synthetic end-to-end selftest
+        run: ctest --test-dir build -R selftest --output-on-failure

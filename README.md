@@ -62,6 +62,9 @@ AR-armor/
 │   ├── animations/          suit state machine + per-piece flight paths
 │   └── public/assets/       armour.glb (31 pieces) + armour.json (rig meta)
 ├── python/                  Stage-1 utilities (GLB analysis + piece splitter)
+├── cpp/                     arvision: fully C++17/OpenCV real-time tracker
+│                            (gesture FSM mirrors the website constants;
+│                            built + tested by .github/workflows/cpp-ci.yml)
 └── _things/                 cloned source repo (not tracked; see below)
 ```
 
